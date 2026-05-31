@@ -1,0 +1,111 @@
+# Personal AI Docker Compose 配置
+
+version: '3.8'
+
+services:
+  # 应用服务
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: personal-ai-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/personal_ai
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-this}
+      - DEBUG=${DEBUG:-true}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models
+      - ./.env:/app/.env:ro
+    networks:
+      - personal-ai-network
+
+  # PostgreSQL 数据库
+  db:
+    image: postgres:15-alpine
+    container_name: personal-ai-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=personal_ai
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - personal-ai-network
+
+  # Redis 缓存
+  redis:
+    image: redis:7-alpine
+    container_name: personal-ai-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - personal-ai-network
+
+  # Celery Worker (用于异步任务)
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: personal-ai-celery-worker
+    restart: unless-stopped
+    command: celery -A app.celery_app worker --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/personal_ai
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - app
+      - db
+      - redis
+    networks:
+      - personal-ai-network
+
+  # Celery Beat (用于定时任务)
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: personal-ai-celery-beat
+    restart: unless-stopped
+    command: celery -A app.celery_app beat --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/personal_ai
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - app
+      - db
+      - redis
+    networks:
+      - personal-ai-network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  personal-ai-network:
+    driver: bridge
